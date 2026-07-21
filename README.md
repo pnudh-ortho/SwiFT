@@ -19,7 +19,7 @@ by Hyeonjin Jo\* and Yongil Kim<sup>+</sup>
 SwiFT reads up to **4 six-axis force/torque sensors** (AFT20-D15) over a CAN bus and
 serves a local **web dashboard** (Flask + Socket.IO). From the browser you can:
 
-- see live per-sensor connection status and a real-time 6-axis chart,
+- see live per-sensor connection status and real-time Force / Torque charts,
 - zero the sensors (**calibrate**) and record fixed-length measurement windows,
 - organise results into a `project / case` tree on disk,
 - and review saved cases as scatter plots and as an average / SD table.
@@ -103,14 +103,14 @@ The sidebar has four views. A normal experiment moves through them in order:
 Measurements are filed as `data/<project>/<case>/`. A *case* accumulates repeated
 measurements as rows in its own `summary.csv`, so cases are the unit you later compare.
 
-![Setup view](assets/ui-setup.jpg)
+![Setup view](assets/ui-setup.png)
 
 Add a project, then add one or more cases under it. The storage tree below shows every
 project/case and how many measurement rows each case already holds.
 
 ### 2. Measurement — calibrate and record
 
-![Measurement view](assets/ui-measurement.jpg)
+![Measurement view](assets/ui-measurement.png)
 
 1. Pick the target **Project** and **Case**. Optionally name a **Variable** and its
    **Value** (e.g. `thickness` = `0.5`) — this is stored as a column in `summary.csv`.
@@ -143,6 +143,10 @@ portion is averaged.
 Calibrate, Start and Save all require a project and case to be selected; they stay
 disabled otherwise.
 
+The **Live Sensors** tab charts the selected sensor's Force (Fx/Fy/Fz) and Torque
+(Tx/Ty/Tz) traces side by side, on the same fixed ±10 N / ±100 N·mm scales used by the
+Result and Statistics views, with a six-tile numeric readout underneath.
+
 The **Results** tab on the same page plots the measurements recorded so far in the
 current session, one point per measurement. Note that an aborted (**Stop**) run still
 adds a point to this session plot even though nothing was written to disk — only
@@ -150,14 +154,14 @@ adds a point to this session plot even though nothing was written to disk — on
 
 ### 3. Result — plot a saved case
 
-![Result view](assets/ui-result.jpg)
+![Result view](assets/ui-result.png)
 
 Load any `project / case` and inspect its measurements as Force (N) and Torque (N·mm)
 scatter plots, per sensor. Fixed axes: ±10 N and ±100 N·mm.
 
 ### 4. Statistics — average and SD
 
-![Statistics view](assets/ui-statistics.jpg)
+![Statistics view](assets/ui-statistics.png)
 
 The same case as a table, one row per measurement. Untick outlier rows to exclude them;
 the **average** and **sample standard deviation** in the footer update live.
