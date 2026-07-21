@@ -2,6 +2,7 @@
   <source media="(prefers-color-scheme: dark)" srcset="assets/logo-dark.png">
   <img alt="SwiFT Logo" src="assets/logo.png">
 </picture>
+
 # SwiFT;
 
 **SwiFT** is a lightweight tool for the calibration and data acquisition of 6-axis force/torque sensors, aimed at simplifying and optimizing experimental workflows. This project was developed at the Department of Orthodontics, Pusan National University Dental Hospital.
