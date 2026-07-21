@@ -1,3 +1,7 @@
-python-can
-numpy
-keyboard
+# SwiFT runtime dependencies (tested on Python 3.12)
+
+numpy>=1.26
+python-can>=4.3          # CAN bus access; the `ixxat` backend needs the IXXAT VCI driver
+flask>=3.0
+flask-socketio>=5.3
+simple-websocket>=1.0    # real WebSocket transport for Flask-SocketIO's threading mode

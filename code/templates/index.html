@@ -1,0 +1,845 @@
+<!DOCTYPE html>
+<html lang="en" data-theme="light">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SwiFT — 6-axis F/T Dashboard</title>
+<script src="https://cdn.socket.io/4.7.5/socket.io.min.js"></script>
+<style>
+  /* ---------- theme tokens ---------- */
+  :root, :root[data-theme="light"] {
+    --bg:#f4f6fb; --panel:#ffffff; --panel2:#f7f9fd; --edge:#dce3ef;
+    --ink:#1c2536; --muted:#66748c; --accent:#2f6bff;
+    --ok:#1eb85f; --off:#b7c1d4; --shadow:0 1px 3px rgba(20,40,80,.08);
+    --grid:#e7ecf5; --zero:#c3cddd; --track:#eef2f9;
+  }
+  :root[data-theme="dark"] {
+    --bg:#0f1420; --panel:#1a2233; --panel2:#141b29; --edge:#2a3550;
+    --ink:#e6ecf5; --muted:#8ea0bd; --accent:#4da3ff;
+    --ok:#2ecc71; --off:#5a6a85; --shadow:0 1px 3px rgba(0,0,0,.35);
+    --grid:#1c2740; --zero:#33415f; --track:#0c1220;
+  }
+  /* axis palette (shared by live + result charts) */
+  :root {
+    --Fx:#e5484d; --Fy:#12a594; --Fz:#f2a900;
+    --Tx:#8e5cf7; --Ty:#e5569b; --Tz:#0aa5d8;
+  }
+  * { box-sizing:border-box; }
+  html,body { height:100%; }
+  body { margin:0; background:var(--bg); color:var(--ink);
+    font:14px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+    display:flex; flex-direction:column; }
+
+  /* ---------- header ---------- */
+  header { display:flex; align-items:center; gap:12px; padding:12px 20px;
+    background:var(--panel); border-bottom:1px solid var(--edge); }
+  header h1 { margin:0; font-size:14px; letter-spacing:.3px; font-weight:400; }
+  header h1 b { font-weight:800; }
+  header .sub { color:var(--muted); font-size:14px; }
+  header .spacer { flex:1; }
+  .toggle { display:inline-flex; align-items:center; gap:7px; cursor:pointer;
+    border:1px solid var(--edge); background:var(--panel2); color:var(--ink);
+    border-radius:20px; padding:6px 12px; font-size:13px; font-weight:600; }
+  .toggle:hover { border-color:var(--accent); }
+
+  /* ---------- top strip: sensors (~3/4) + controls (~1/4) ---------- */
+  .sensorbar { display:flex; gap:12px; padding:12px 20px; background:var(--panel);
+    border-bottom:1px solid var(--edge); flex-wrap:wrap; }
+  .sensorbar .sensors { flex:2 1 0; display:flex; gap:10px; min-width:0; overflow-x:auto; }
+  /* Controls size to their own content (never wider, never clipping the State
+     text), and never wrap internally. The sensor board fills the rest. When
+     the viewport can't hold both, the whole box drops below the sensors. */
+  .topcontrols { flex:0 0 auto; display:flex; align-items:center; gap:7px; flex-wrap:nowrap;
+    border:1px solid var(--edge); border-radius:10px;
+    background:var(--panel2); padding:8px 12px; box-shadow:var(--shadow); }
+  .topcontrols button { padding:8px 10px; white-space:nowrap; }
+  .topcontrols .state { white-space:nowrap; margin-left:4px; }
+  /* On narrower (still desktop) widths, compact the controls — drop the
+     keyboard-shortcut hints, the State parenthetical, and the "Start " word —
+     so the sensor board + controls stay side-by-side on one row far longer.
+     They only wrap to two rows when the window is genuinely cramped. */
+  @media (max-width:1180px){
+    .topcontrols .k,
+    .topcontrols .lbl-collapse,
+    .state .state-hint { display:none; }
+  }
+  .schip { flex:1 1 0; min-width:130px; display:flex; align-items:center; gap:10px;
+    border:1px solid var(--edge); border-radius:10px; padding:9px 12px;
+    background:var(--panel2); box-shadow:var(--shadow); }
+  .dot { width:11px; height:11px; border-radius:50%; background:var(--off); flex:none; }
+  .dot.on { background:var(--ok); box-shadow:0 0 8px var(--ok); }
+  .schip .name { font-weight:700; white-space:nowrap; }
+  .schip .vals { margin-left:auto; font-variant-numeric:tabular-nums; font-size:11px;
+    color:var(--muted); text-align:right; line-height:1.35; }
+
+  /* ---------- main layout ---------- */
+  .main { flex:1; display:grid; grid-template-columns:186px 1fr; min-height:0; }
+  @media (max-width:760px){ .main{ grid-template-columns:1fr; } }
+  .sidebar { background:var(--panel); border-right:1px solid var(--edge); padding:14px 12px;
+    display:flex; flex-direction:column; gap:6px; }
+  .nav { display:flex; align-items:center; gap:10px; padding:10px 12px; border-radius:9px;
+    cursor:pointer; color:var(--muted); font-weight:600; }
+  .nav:hover { background:var(--panel2); color:var(--ink); }
+  .nav.active { background:var(--accent); color:#fff; }
+  .content { padding:18px 20px; overflow:auto; min-height:0; }
+
+  .panel { background:var(--panel); border:1px solid var(--edge); border-radius:12px;
+    padding:16px; box-shadow:var(--shadow); }
+  .panel + .panel { margin-top:16px; }
+  .panel h2 { margin:0 0 12px; font-size:12px; text-transform:uppercase;
+    letter-spacing:.6px; color:var(--muted); }
+
+  /* ---------- buttons / controls ---------- */
+  .row { display:flex; align-items:center; gap:9px; flex-wrap:wrap; }
+  button { font:inherit; font-weight:600; color:var(--ink); background:var(--panel2);
+    border:1px solid var(--edge); border-radius:8px; padding:9px 14px; cursor:pointer; }
+  button:hover { border-color:var(--accent); }
+  button.primary { background:var(--accent); color:#fff; border-color:var(--accent); }
+  button:disabled { opacity:.45; cursor:not-allowed; }
+  button .k { color:var(--muted); font-weight:400; font-size:11px; margin-left:6px; }
+  button.primary .k { color:#e8eeff; }
+  .state { color:var(--muted); font-size:12px; }
+  .state b { color:var(--ink); text-transform:capitalize; }
+  .state .state-hint { color:var(--muted); font-size:11px; }
+
+  /* sensor selector (segmented) */
+  .seg { display:inline-flex; border:1px solid var(--edge); border-radius:8px; overflow:hidden; }
+  .seg button { border:0; border-radius:0; background:var(--panel2); padding:7px 13px; }
+  .seg button + button { border-left:1px solid var(--edge); }
+  .seg button.active { background:var(--accent); color:#fff; }
+
+  /* tabs */
+  .tabs { display:flex; gap:6px; margin-bottom:14px; }
+  .tab { padding:8px 14px; border:1px solid var(--edge); border-radius:8px; cursor:pointer;
+    background:var(--panel2); color:var(--muted); font-weight:600; }
+  .tab.active { background:var(--accent); color:#fff; border-color:var(--accent); }
+
+  /* charts */
+  canvas { width:100%; display:block; background:var(--track);
+    border:1px solid var(--edge); border-radius:8px; }
+  /* fixed CSS heights so the bitmap never feeds back into layout height.
+     Live chart shrinks with the viewport so the Live Sensors view fits
+     without a scrollbar on shorter screens (clamped so it never gets tiny). */
+  #live-chart { height:clamp(180px, calc(100vh - 600px), 320px); }
+  #live-force, #live-torque, #res-force, #res-torque { height:300px; }
+  .chart-head { display:flex; align-items:center; justify-content:space-between;
+    margin-bottom:10px; gap:12px; flex-wrap:wrap; }
+  .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
+  .legend span { display:inline-flex; align-items:center; gap:6px; }
+  .legend .mk { width:14px; height:14px; display:inline-block; }
+  .readout { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin-top:10px; }
+  .readout div { background:var(--panel2); border:1px solid var(--edge); border-radius:8px;
+    padding:6px; text-align:center; }
+  .readout .lab { font-size:11px; font-weight:700; }
+  .readout .val { font-variant-numeric:tabular-nums; font-weight:600; font-size:14px; }
+
+  .split { display:grid; grid-template-columns:1fr 1fr; gap:14px; }
+  @media (max-width:900px){ .split{ grid-template-columns:1fr; } }
+  .subhead { font-size:12px; font-weight:700; color:var(--muted); margin:0 0 8px;
+    text-transform:uppercase; letter-spacing:.5px; }
+
+  /* tables (statistics / result loader) */
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; font-size:13px; }
+  th,td { border:1px solid var(--edge); padding:6px 9px; text-align:right; }
+  th:first-child,td:first-child { text-align:left; }
+  thead th { background:var(--panel2); color:var(--muted); position:sticky; top:0; }
+  tr.stat td { font-weight:700; background:var(--panel2); }
+  .tablewrap { max-height:360px; overflow:auto; border:1px solid var(--edge); border-radius:8px; }
+  select { font:inherit; padding:8px 10px; border-radius:8px; border:1px solid var(--edge);
+    background:var(--panel2); color:var(--ink); }
+  label.fld { display:inline-flex; flex-direction:column; gap:3px; font-size:11px;
+    color:var(--muted); font-weight:700; text-transform:uppercase; letter-spacing:.4px; }
+  label.fld input, label.fld select { font:14px system-ui; font-weight:500; text-transform:none;
+    letter-spacing:0; padding:7px 9px; border:1px solid var(--edge); border-radius:8px;
+    background:var(--panel2); color:var(--ink); }
+  label.fld input { width:150px; }
+  code { background:var(--panel2); border:1px solid var(--edge); border-radius:5px;
+    padding:1px 6px; font-family:ui-monospace,Menlo,Consolas,monospace; font-size:12px; }
+  label.chk { display:inline-flex; align-items:center; gap:6px; cursor:pointer; }
+  .hint { color:var(--muted); font-size:13px; }
+
+  /* keep the measurement target selector on a single row (scrolls if narrow) */
+  .meas-target { flex-wrap:nowrap; overflow-x:auto; }
+  .meas-target select { min-width:120px; }
+
+  /* setup: add project/case rows — align buttons to the input bottom edge
+     (the .fld label stacks a caption above the field, so centering would
+     float the buttons too high) */
+  /* form rows (Setup add-forms, Result/Statistics "Load Case"): align buttons
+     to the input/select bottom edge — the .fld label stacks a caption above
+     the field, so centering would float the buttons too high. */
+  .form-row { align-items:flex-end; gap:12px; }
+  .form-row label.fld input, .form-row label.fld select { width:180px; }
+  .form-row button { padding:8px 16px; }
+  /* panel header with a right-aligned action (e.g. Refresh) */
+  .panel-head { display:flex; align-items:center; justify-content:space-between;
+    gap:12px; margin-bottom:12px; }
+  .panel-head h2 { margin:0; }
+
+  /* setup: storage directory tree */
+  #tree-view .tree-proj { margin-bottom:10px; }
+  #tree-view .tree-proj > b { font-size:14px; }
+  #tree-view ul { margin:4px 0 0 20px; padding:0; }
+  #tree-view li { list-style:disc; margin:2px 0; }
+
+  /* terminal */
+  .terminal { border-top:1px solid var(--edge); background:var(--panel); padding:10px 20px; }
+  .terminal .thead { display:flex; align-items:center; gap:10px; margin-bottom:6px; }
+  .terminal h2 { margin:0; font-size:12px; text-transform:uppercase; letter-spacing:.6px; color:var(--muted); }
+  #log { height:96px; overflow-y:auto; background:var(--track); border:1px solid var(--edge);
+    border-radius:8px; padding:8px 10px; font-family:ui-monospace,Menlo,Consolas,monospace;
+    font-size:12px; color:var(--muted); }
+  #log div { padding:1px 0; white-space:pre-wrap; }
+  .hidden { display:none !important; }
+</style>
+</head>
+<body>
+<header>
+  <h1><b>SwiFT</b>, <b>S</b>implified Data Collector <b>wi</b>th 6-Axis <b>F</b>orce/<b>T</b>orque Sensors</h1>
+  <span class="sub">6-axis Force/Torque · AFT20-D15</span>
+  <span class="spacer"></span>
+  <span class="sub">window = seating+{{ record_buffer|int }}s ~ seating+{{ (record_buffer + record_time)|int }}s</span>
+  <div class="toggle" id="theme-toggle" onclick="toggleTheme()"><span id="theme-icon">☀️</span><span id="theme-label">Light</span></div>
+</header>
+
+<!-- top strip: sensor status (~3/4) + controls (~1/4) -->
+<div class="sensorbar">
+  <div class="sensors" id="sensor-chips"></div>
+  <div class="topcontrols">
+    <button class="primary" id="btn-cal" onclick="doCalibrate()">Calibrate <span class="k">R</span></button>
+    <button id="btn-start" onclick="send('start')">Start <span class="k">Space</span></button>
+    <button id="btn-stop" onclick="send('stop')">Stop <span class="k">E</span></button>
+    <button id="btn-save" onclick="send('save')">Save <span class="k">S</span></button>
+    <button id="btn-new" onclick="startNew()">↺ <span class="lbl-collapse">Start </span>New</button>
+    <div class="state">State: <b id="state">idle</b> <span class="state-hint" id="state-hint">(needs calibration)</span></div>
+  </div>
+</div>
+
+<div class="main">
+  <!-- sidebar nav -->
+  <aside class="sidebar">
+    <div class="nav active" data-view="setup" onclick="setView('setup')">📁 Setup</div>
+    <div class="nav" data-view="measurement" onclick="setView('measurement')">📈 Measurement</div>
+    <div class="nav" data-view="result" onclick="setView('result')">📊 Result</div>
+    <div class="nav" data-view="statistics" onclick="setView('statistics')">Σ Statistics</div>
+  </aside>
+
+  <!-- content -->
+  <section class="content">
+
+    <!-- ===== Setup view ===== -->
+    <div id="view-setup">
+      <div class="panel">
+        <h2>Add Project / Case</h2>
+        <div class="row form-row">
+          <label class="fld">New Project <input id="new-proj" placeholder="project name" onkeydown="if(event.key==='Enter')createProject()"></label>
+          <button class="primary" onclick="createProject()">＋ Add Project</button>
+        </div>
+        <div class="row form-row" style="margin-top:12px">
+          <label class="fld">Under Project <select id="store-proj"></select></label>
+          <label class="fld">New Case <input id="new-case" placeholder="case name" onkeydown="if(event.key==='Enter')createCase()"></label>
+          <button class="primary" onclick="createCase()">＋ Add Case</button>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="panel-head">
+          <h2>Storage Directory (<code>{{ save_path }}</code>)</h2>
+          <button onclick="refreshTree()">↻ Refresh</button>
+        </div>
+        <div id="tree-view" class="hint">loading…</div>
+      </div>
+    </div>
+
+    <!-- ===== Measurement view ===== -->
+    <div id="view-measurement" class="hidden">
+      <div class="panel">
+        <div class="row meas-target">
+          <label class="fld">Project <select id="meas-proj" onchange="fillCases('meas')"></select></label>
+          <label class="fld">Case <select id="meas-case" onchange="onTargetInput()"></select></label>
+          <label class="fld">Variable (Optional) <input id="in-varname" placeholder="e.g. thickness" style="width:130px"></label>
+          <label class="fld">Value (Optional) <input id="in-varvalue" placeholder="e.g. 0.5" style="width:90px"></label>
+          <span class="hint">applied on next <b>Calibrate</b> → <code id="path-preview">project/case</code></span>
+        </div>
+      </div>
+
+      <div class="panel">
+        <div class="tabs">
+          <div class="tab active" data-tab="live" onclick="setTab('live')">Live Sensors</div>
+          <div class="tab" data-tab="results" onclick="setTab('results')">Results</div>
+        </div>
+
+        <!-- sensor selector shared by both tabs -->
+        <div class="chart-head">
+          <div class="row">
+            <span class="subhead" style="margin:0">Sensor</span>
+            <div class="seg" id="sensor-seg"></div>
+          </div>
+          <div class="legend" id="legend-live"></div>
+        </div>
+
+        <!-- live tab -->
+        <div id="tab-live">
+          <canvas id="live-chart" height="320"></canvas>
+          <div class="readout" id="readout"></div>
+        </div>
+
+        <!-- results tab -->
+        <div id="tab-results" class="hidden">
+          <div class="row" style="justify-content:space-between; margin-bottom:6px">
+            <span class="hint">Each completed measurement adds one point. <b id="res-count">0</b> so far this session.</span>
+            <label class="chk"><input type="checkbox" id="connect-live" onchange="drawResults()"> connect points with lines</label>
+          </div>
+          <div class="split">
+            <div>
+              <div class="subhead">Force (N)</div>
+              <canvas id="live-force" height="300"></canvas>
+            </div>
+            <div>
+              <div class="subhead">Torque (N·mm)</div>
+              <canvas id="live-torque" height="300"></canvas>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== Result view ===== -->
+    <div id="view-result" class="hidden">
+      <div class="panel">
+        <h2>Load Case</h2>
+        <div class="row form-row">
+          <label class="fld">Project <select id="result-proj" onchange="fillCases('result')"></select></label>
+          <label class="fld">Case <select id="result-case"></select></label>
+          <button onclick="loadDir('result')">Load</button>
+          <button onclick="refreshTree()">↻ Refresh</button>
+          <span class="row" style="margin-left:auto; align-self:flex-end">
+            <span class="subhead" style="margin:0">Sensor</span>
+            <div class="seg" id="result-seg"></div>
+          </span>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="chart-head">
+          <h2 style="margin:0" id="result-title">No directory loaded</h2>
+          <label class="chk"><input type="checkbox" id="connect-result" onchange="drawResultView()"> connect points with lines</label>
+        </div>
+        <div class="split">
+          <div>
+            <div class="subhead">Force (N)</div>
+            <canvas id="res-force" height="300"></canvas>
+          </div>
+          <div>
+            <div class="subhead">Torque (N·mm)</div>
+            <canvas id="res-torque" height="300"></canvas>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- ===== Statistics view ===== -->
+    <div id="view-statistics" class="hidden">
+      <div class="panel">
+        <h2>Load Case</h2>
+        <div class="row form-row">
+          <label class="fld">Project <select id="stat-proj" onchange="fillCases('stat')"></select></label>
+          <label class="fld">Case <select id="stat-case"></select></label>
+          <button onclick="loadDir('stat')">Load</button>
+          <button onclick="refreshTree()">↻ Refresh</button>
+          <span class="row" style="margin-left:auto; align-self:flex-end">
+            <span class="subhead" style="margin:0">Sensor</span>
+            <div class="seg" id="stat-seg"></div>
+          </span>
+        </div>
+      </div>
+      <div class="panel">
+        <div class="row" style="justify-content:space-between; margin-bottom:10px">
+          <h2 style="margin:0" id="stat-title">No directory loaded</h2>
+          <label class="chk"><input type="checkbox" id="stat-all" checked onchange="toggleAllRows(this.checked)"> select all rows</label>
+        </div>
+        <div class="tablewrap"><table id="stat-table"></table></div>
+      </div>
+    </div>
+
+  </section>
+</div>
+
+<!-- bottom terminal -->
+<div class="terminal">
+  <div class="thead"><h2>Terminal</h2><button onclick="document.getElementById('log').innerHTML=''">clear</button></div>
+  <div id="log"></div>
+</div>
+
+<script>
+const NUM  = {{ num_sensors }};
+const AXES = {{ axes|tojson }};
+const FORCE_AXES  = AXES.slice(0,3);   // Fx Fy Fz
+const TORQUE_AXES = AXES.slice(3,6);   // Tx Ty Tz
+const AXIS_COLOR  = { Fx:'var(--Fx)', Fy:'var(--Fy)', Fz:'var(--Fz)', Tx:'var(--Tx)', Ty:'var(--Ty)', Tz:'var(--Tz)' };
+const MARKERS = { Fx:'circle', Fy:'square', Fz:'triangle', Tx:'circle', Ty:'square', Tz:'triangle' };
+const FORCE_RANGE  = [-10, 10];        // N,     fixed
+const TORQUE_RANGE = [-100, 100];      // N·mm,  fixed
+const WINDOW_SEC = 10, MAXPTS = Math.round(WINDOW_SEC * 25);
+// friendlier hint shown next to the raw state word in the header
+const STATE_HINT = {
+  idle:        'needs calibration',
+  calibrating: 'measuring offsets',
+  ready:        'calibration complete',
+  recording:   'capturing window',
+  completed:   'saved',
+};
+
+let view = 'setup', tab = 'live';
+let selSensor = 0;                     // Measurement selected sensor
+let resSensor = 0, statSensor = 0;     // Result / Statistics selected sensor
+let connected = new Array(NUM).fill(false);
+let latest = [];
+const history = Array.from({length:NUM}, () => AXES.map(()=>[]));  // live rolling
+let sessionRows = [];                  // this-session results, each = [24 values]
+let loadedResult = null, loadedStat = null; // {name, rows:[[24]], present:[bool]}
+let statChecked = [];
+
+const socket = io();
+
+/* ---------------- theme ---------------- */
+function applyTheme(t){
+  document.documentElement.setAttribute('data-theme', t);
+  document.getElementById('theme-icon').textContent = t==='dark' ? '🌙' : '☀️';
+  document.getElementById('theme-label').textContent = t==='dark' ? 'Dark' : 'Light';
+  localStorage.setItem('swift-theme', t);
+  if(typeof updateLegend==='function') updateLegend();
+  redrawAll();
+}
+function toggleTheme(){ applyTheme(document.documentElement.getAttribute('data-theme')==='dark'?'light':'dark'); }
+applyTheme(localStorage.getItem('swift-theme') || 'light');
+
+function cssColor(v){ // resolve var(--x) to concrete color for canvas
+  const m = v.match(/var\((--[\w-]+)\)/);
+  if(!m) return v;
+  return getComputedStyle(document.documentElement).getPropertyValue(m[1]).trim();
+}
+
+/* ---------------- navigation ---------------- */
+function setView(v){
+  view = v;
+  document.querySelectorAll('.nav').forEach(n=>n.classList.toggle('active', n.dataset.view===v));
+  ['setup','measurement','result','statistics'].forEach(x=>
+    document.getElementById('view-'+x).classList.toggle('hidden', x!==v));
+  if(v==='setup' || v==='result' || v==='statistics') refreshTree();
+  updateControls();
+  redrawAll();
+}
+function startNew(){
+  // abandon the current calibration/session on the server (→ idle),
+  // clear this session's live results, and return to the Setup page.
+  socket.emit('reset');
+  sessionRows = [];
+  const rc = document.getElementById('res-count'); if(rc) rc.textContent = '0';
+  setTab('live');
+  setView('setup');
+}
+function setTab(t){
+  tab = t;
+  document.querySelectorAll('.tab').forEach(x=>x.classList.toggle('active', x.dataset.tab===t));
+  document.getElementById('tab-live').classList.toggle('hidden', t!=='live');
+  document.getElementById('tab-results').classList.toggle('hidden', t!=='results');
+  updateLegend();
+  redrawAll();
+}
+
+/* ---------------- top sensor strip ---------------- */
+const sensorbar = document.getElementById('sensor-chips');
+for(let i=0;i<NUM;i++){
+  const el = document.createElement('div');
+  el.className='schip'; el.id='chip-'+i;
+  el.innerHTML = `<span class="dot"></span><span class="name">Sensor ${i+1}</span>
+    <span class="vals" id="chip-vals-${i}">—</span>`;
+  sensorbar.appendChild(el);
+}
+
+/* ---------------- sensor selectors ---------------- */
+function buildSeg(elId, cur, enabledArr, onPick){
+  const el = document.getElementById(elId); el.innerHTML='';
+  for(let i=0;i<NUM;i++){
+    const b=document.createElement('button');
+    b.textContent = i+1;
+    b.className = (i===cur?'active':'');
+    b.disabled = !enabledArr[i];
+    b.onclick = ()=>onPick(i);
+    el.appendChild(b);
+  }
+}
+let lastConnKey='';
+function rebuildMeasSeg(){
+  // fall back to first connected sensor if current one drops
+  if(!connected[selSensor]){ const f=connected.findIndex(Boolean); if(f>=0) selSensor=f; }
+  // history for every sensor keeps filling in the background; toggling only
+  // changes which one is shown, so the accumulated trace appears immediately.
+  buildSeg('sensor-seg', selSensor, connected, i=>{ selSensor=i; buildSegActive('sensor-seg',i); redrawAll(); });
+}
+// Only rebuild when the connected pattern actually changes, so the constant
+// 25 Hz snapshot stream never destroys a button mid-click.
+function maybeRebuildMeasSeg(){
+  const key=connected.map(c=>c?1:0).join('');
+  if(key===lastConnKey) return;
+  lastConnKey=key; rebuildMeasSeg();
+}
+
+/* ---------------- legends ---------------- */
+function legendHTML(axes){
+  return axes.map(ax=>{
+    const c = cssColor(AXIS_COLOR[ax]);
+    return `<span><svg class="mk" viewBox="0 0 14 14">${markerSVG(MARKERS[ax], c)}</svg>${ax}</span>`;
+  }).join('');
+}
+function markerSVG(shape,c){
+  if(shape==='square') return `<rect x="3" y="3" width="8" height="8" fill="${c}"/>`;
+  if(shape==='triangle') return `<polygon points="7,2 12,12 2,12" fill="${c}"/>`;
+  return `<circle cx="7" cy="7" r="5" fill="${c}"/>`;
+}
+function legendLineHTML(axes){                 // colored line swatches (live chart)
+  return axes.map(ax=>{
+    const c = cssColor(AXIS_COLOR[ax]);
+    return `<span><svg class="mk" viewBox="0 0 14 14"><line x1="1" y1="7" x2="13" y2="7" stroke="${c}" stroke-width="3" stroke-linecap="round"/></svg>${ax}</span>`;
+  }).join('');
+}
+function updateLegend(){   // lines on the Live tab, markers on the Results tab
+  document.getElementById('legend-live').innerHTML = (tab==='live') ? legendLineHTML(AXES) : legendHTML(AXES);
+}
+updateLegend();
+
+/* ---------------- readout tiles ---------------- */
+const readoutEl = document.getElementById('readout');
+AXES.forEach(ax=> readoutEl.insertAdjacentHTML('beforeend',
+  `<div><div class="lab" style="color:${cssColor(AXIS_COLOR[ax])}">${ax}</div><div class="val" id="ro-${ax}">0.00</div></div>`));
+
+/* ---------------- socket handlers ---------------- */
+socket.on('snapshot', snap=>{
+  document.getElementById('state').textContent = snap.state;
+  document.getElementById('state-hint').textContent =
+    STATE_HINT[snap.state] ? `(${STATE_HINT[snap.state]})` : '';
+  latest = snap.sensors;
+  connected = snap.sensors.map(s=>s.connected);
+  snap.sensors.forEach(s=>{
+    const chip=document.getElementById('chip-'+s.idx);
+    chip.querySelector('.dot').classList.toggle('on', s.connected);
+    document.getElementById('chip-vals-'+s.idx).textContent = s.connected
+      ? `F ${fmt(s.force)}\nT ${fmt(s.torque)}` : 'offline';
+    const vals = s.force.concat(s.torque);
+    for(let a=0;a<AXES.length;a++){ const h=history[s.idx][a]; h.push(vals[a]); if(h.length>MAXPTS) h.shift(); }
+  });
+  maybeRebuildMeasSeg();
+  const sel = snap.sensors[selSensor];
+  if(sel){ const v=sel.force.concat(sel.torque); AXES.forEach((ax,a)=>document.getElementById('ro-'+ax).textContent=v[a].toFixed(2)); }
+});
+function fmt(a){ return a.map(x=>x.toFixed(1).padStart(6)).join(' '); }
+
+socket.on('result', res=>{
+  sessionRows.push(resultToRow(res));
+  document.getElementById('res-count').textContent = sessionRows.length;
+  if(view==='measurement' && tab==='results') drawResults();
+});
+socket.on('results_changed', ()=>{ refreshTree(); });
+socket.on('calibrated', ()=>{});
+function localLog(msg){
+  const box=document.getElementById('log');
+  const line=document.createElement('div');
+  line.textContent = new Date().toLocaleTimeString()+'  '+msg;
+  box.appendChild(line); box.scrollTop=box.scrollHeight;
+}
+socket.on('log', d=> localLog(d.msg));
+
+function resultToRow(res){
+  const row=new Array(NUM*6).fill(null);
+  for(let i=0;i<NUM;i++){
+    const info=res.sensors[String(i)];
+    if(info && info.connected){
+      const f=info.force||[null,null,null], t=info.torque||[null,null,null];
+      for(let a=0;a<3;a++){ row[i*6+a]=f[a]; row[i*6+3+a]=t[a]; }
+    }
+  }
+  return row;
+}
+
+/* ---------------- actions + shortcuts ---------------- */
+window.addEventListener('keydown', e=>{
+  if(e.target.tagName==='INPUT' || e.target.tagName==='SELECT') return;
+  // ignore browser/OS shortcuts (Ctrl+R refresh, Cmd+S, …) so they never
+  // fire an action; only bare keypresses are treated as shortcuts.
+  if(e.ctrlKey || e.metaKey || e.altKey) return;
+  // command/sensor shortcuts only apply while measuring
+  if(view!=='measurement') return;
+  const k=e.key.toLowerCase();
+  if(k==='r') doCalibrate();
+  else if(k===' '){ e.preventDefault(); send('start'); }
+  else if(k==='e') send('stop');
+  else if(k==='s') send('save');
+  else if(k>='1' && k<=String(NUM)){ const i=parseInt(k)-1; if(connected[i]){ selSensor=i; buildSegActive('sensor-seg',i); redrawAll(); } }
+});
+
+/* ================= charts ================= */
+function setupCanvas(cv){
+  // Use the CSS layout size (clientWidth/Height) as the source of truth and
+  // derive the bitmap from it. Never read back the mutating width/height attrs,
+  // or a devicePixelRatio>1 would grow the canvas every frame.
+  const dpr=devicePixelRatio||1;
+  const w=cv.clientWidth, h=cv.clientHeight;
+  cv.width=Math.round(w*dpr); cv.height=Math.round(h*dpr);
+  const ctx=cv.getContext('2d'); ctx.setTransform(dpr,0,0,dpr,0,0);
+  return { ctx, W:w, H:h };
+}
+
+/* ---- live rolling multi-line ---- */
+function drawLive(){
+  const cv=document.getElementById('live-chart'); if(!cv.clientWidth) return;
+  const {ctx,W,H}=setupCanvas(cv); const pad=36;
+  ctx.clearRect(0,0,W,H);
+  const traces=history[selSensor]||[];
+  let lo=-1,hi=1; traces.forEach(h=>h.forEach(v=>{ if(v<lo)lo=v; if(v>hi)hi=v; }));
+  const sp=(hi-lo)||1; lo-=sp*0.1; hi+=sp*0.1;
+  const X=i=>pad+(W-2*pad)*(i/(MAXPTS-1)), Y=v=>pad+(H-2*pad)*(1-(v-lo)/(hi-lo));
+  gridY(ctx,W,H,pad,lo,hi);
+  traces.forEach((h,a)=>{
+    if(h.length<2) return;
+    ctx.strokeStyle=cssColor(AXIS_COLOR[AXES[a]]); ctx.lineWidth=1.6; ctx.beginPath();
+    const off=MAXPTS-h.length;
+    h.forEach((v,i)=>{ const x=X(off+i),y=Y(v); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+    ctx.stroke();
+  });
+}
+function gridY(ctx,W,H,pad,lo,hi){
+  ctx.strokeStyle=cssColor('var(--grid)'); ctx.lineWidth=1;
+  for(let g=0;g<=4;g++){ const y=pad+(H-2*pad)*g/4; ctx.beginPath(); ctx.moveTo(pad,y); ctx.lineTo(W-pad,y); ctx.stroke(); }
+  ctx.fillStyle=cssColor('var(--muted)'); ctx.font='11px system-ui';
+  ctx.fillText(hi.toFixed(1),4,pad+4); ctx.fillText(((hi+lo)/2).toFixed(1),4,pad+(H-2*pad)/2+4); ctx.fillText(lo.toFixed(1),4,H-pad+4);
+  if(lo<0&&hi>0){ const yz=pad+(H-2*pad)*(1-(0-lo)/(hi-lo)); ctx.strokeStyle=cssColor('var(--zero)'); ctx.beginPath(); ctx.moveTo(pad,yz); ctx.lineTo(W-pad,yz); ctx.stroke(); }
+}
+
+/* ---- result scatter (Force | Torque) ---- */
+function drawScatter(cvId, rows, sensorIdx, axes, baseOffset, range, connect){
+  const cv=document.getElementById(cvId); if(!cv.clientWidth) return;
+  const {ctx,W,H}=setupCanvas(cv); const pad=38;
+  ctx.clearRect(0,0,W,H);
+  const n=rows.length, [lo,hi]=range;
+  const X=i=>pad+(W-2*pad)*(n<=1?0.5:(i/(n-1)));
+  const Y=v=>pad+(H-2*pad)*(1-(v-lo)/(hi-lo));
+  gridY(ctx,W,H,pad,lo,hi);
+  // x labels (measurement index)
+  ctx.fillStyle=cssColor('var(--muted)'); ctx.font='10px system-ui'; ctx.textAlign='center';
+  const step=Math.max(1,Math.ceil(n/8));
+  for(let i=0;i<n;i+=step){ ctx.fillText('#'+(i+1), X(i), H-pad+14); }
+  ctx.textAlign='start';
+  axes.forEach((ax,ai)=>{
+    const col=cssColor(AXIS_COLOR[ax]); const idx=sensorIdx*6+baseOffset+ai;
+    const pts=rows.map((r,i)=>({x:X(i), y:r[idx]==null?null:Y(clamp(r[idx],lo,hi)), raw:r[idx]}));
+    if(connect){
+      ctx.strokeStyle=col; ctx.lineWidth=1.4; ctx.beginPath(); let started=false;
+      pts.forEach(p=>{ if(p.y==null){started=false;return;} started?ctx.lineTo(p.x,p.y):ctx.moveTo(p.x,p.y); started=true; });
+      ctx.stroke();
+    }
+    pts.forEach(p=>{ if(p.y!=null) marker(ctx,MARKERS[ax],p.x,p.y,col); });
+  });
+  if(n===0){ ctx.fillStyle=cssColor('var(--muted)'); ctx.textAlign='center'; ctx.fillText('no data', W/2, H/2); ctx.textAlign='start'; }
+}
+function clamp(v,lo,hi){ return Math.max(lo,Math.min(hi,v)); }
+function marker(ctx,shape,x,y,c){
+  ctx.fillStyle=c; ctx.strokeStyle=c; ctx.lineWidth=1.5; const s=4;
+  if(shape==='square'){ ctx.fillRect(x-s,y-s,2*s,2*s); }
+  else if(shape==='triangle'){ ctx.beginPath(); ctx.moveTo(x,y-s-1); ctx.lineTo(x+s+1,y+s); ctx.lineTo(x-s-1,y+s); ctx.closePath(); ctx.fill(); }
+  else { ctx.beginPath(); ctx.arc(x,y,s,0,7); ctx.fill(); }
+}
+
+function drawResults(){ // Measurement > Results tab
+  const connect=document.getElementById('connect-live').checked;
+  drawScatter('live-force', sessionRows, selSensor, FORCE_AXES, 0, FORCE_RANGE, connect);
+  drawScatter('live-torque', sessionRows, selSensor, TORQUE_AXES, 3, TORQUE_RANGE, connect);
+}
+function drawResultView(){
+  const rows = loadedResult ? loadedResult.rows : [];
+  const connect=document.getElementById('connect-result').checked;
+  drawScatter('res-force', rows, resSensor, FORCE_AXES, 0, FORCE_RANGE, connect);
+  drawScatter('res-torque', rows, resSensor, TORQUE_AXES, 3, TORQUE_RANGE, connect);
+}
+
+function redrawAll(){
+  if(view==='measurement'){ if(tab==='live') drawLive(); else drawResults(); }
+  else if(view==='result'){ drawResultView(); }
+}
+/* live chart animation loop */
+(function loop(){ if(view==='measurement' && tab==='live') drawLive(); requestAnimationFrame(loop); })();
+window.addEventListener('resize', redrawAll);
+
+/* ================= project / case target ================= */
+let tree=[];
+function currentTarget(){
+  return {
+    project: (document.getElementById('meas-proj').value.trim() || 'project'),
+    case: (document.getElementById('meas-case').value.trim() || 'case'),
+    variable_name: document.getElementById('in-varname').value.trim(),
+    variable_value: document.getElementById('in-varvalue').value.trim(),
+  };
+}
+/* commands are Measurement-only and require a selected project + case */
+function targetSelected(){
+  return !!document.getElementById('meas-proj').value
+      && !!document.getElementById('meas-case').value;
+}
+function updateControls(){
+  const meas = (view==='measurement');
+  const ready = meas && targetSelected();
+  document.getElementById('btn-cal').disabled   = !ready;
+  document.getElementById('btn-start').disabled = !ready;
+  document.getElementById('btn-save').disabled  = !ready;
+  document.getElementById('btn-stop').disabled  = !meas;   // abort stays available
+}
+function doCalibrate(){
+  if(view!=='measurement') return;
+  if(!targetSelected()){ localLog('Select a project and case first (create them in Setup).'); return; }
+  socket.emit('calibrate', currentTarget());
+}
+function send(evt){
+  if(view!=='measurement') return;
+  if((evt==='start' || evt==='save') && !targetSelected()){
+    localLog('Select a project and case first (create them in Setup).'); return;
+  }
+  socket.emit(evt);
+}
+function onTargetInput(){
+  const t=currentTarget();
+  document.getElementById('path-preview').textContent = `${t.project}/${t.case}`;
+  updateControls();
+}
+
+/* ================= Setup: create project / case ================= */
+async function apiCreate(body){
+  const r = await fetch('/api/create', {method:'POST',
+    headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
+  return r.ok;
+}
+async function createProject(){
+  const name=document.getElementById('new-proj').value.trim();
+  if(!name) return;
+  if(await apiCreate({project:name})){
+    document.getElementById('new-proj').value='';
+    await refreshTree();
+    document.getElementById('store-proj').value=name;
+  }
+}
+async function createCase(){
+  const proj=document.getElementById('store-proj').value;
+  const name=document.getElementById('new-case').value.trim();
+  if(!proj || !name) return;
+  if(await apiCreate({project:proj, case:name})){
+    document.getElementById('new-case').value='';
+    await refreshTree();
+    document.getElementById('store-proj').value=proj;
+  }
+}
+function renderTree(){
+  const el=document.getElementById('tree-view'); if(!el) return;
+  if(!tree.length){ el.innerHTML='<span class="hint">No projects yet. Add one above.</span>'; return; }
+  el.innerHTML = tree.map(p=>{
+    const cases = p.cases.length
+      ? p.cases.map(c=>`<li>${c.name} <span class="hint">· ${c.rows} rows</span></li>`).join('')
+      : '<li class="hint">(no cases)</li>';
+    return `<div class="tree-proj"><b>📁 ${p.name}</b><ul>${cases}</ul></div>`;
+  }).join('');
+}
+
+/* ================= directory loading ================= */
+async function refreshTree(){
+  tree = await (await fetch('/api/tree')).json();
+  ['result','stat','meas','store'].forEach(which=>{
+    const psel=document.getElementById(which+'-proj'); if(!psel) return; const prev=psel.value;
+    psel.innerHTML = tree.length ? '' : '<option value="">(no projects)</option>';
+    tree.forEach(p=> psel.insertAdjacentHTML('beforeend', `<option>${p.name}</option>`));
+    if([...psel.options].some(o=>o.value===prev)) psel.value=prev;
+    fillCases(which);
+  });
+  renderTree();
+  updateControls();
+}
+function fillCases(which){
+  const p=tree.find(x=>x.name===document.getElementById(which+'-proj').value);
+  const csel=document.getElementById(which+'-case'); if(!csel) return; const prev=csel.value;
+  csel.innerHTML='';
+  (p?p.cases:[]).forEach(c=>{
+    const label = which==='meas' ? c.name : `${c.name} · ${c.rows} rows`;
+    csel.insertAdjacentHTML('beforeend', `<option value="${c.name}">${label}</option>`);
+  });
+  if([...csel.options].some(o=>o.value===prev)) csel.value=prev;
+  if(which==='meas') onTargetInput();
+}
+function parseSummary(data){
+  const H=data.header||[]; const idx={}; H.forEach((h,i)=> idx[h]=i);
+  const varIdx = H.findIndex((h,i)=> i>0 && !/^s\d+_/i.test(h) && h.toLowerCase()!=='timestamp');
+  const rows=(data.rows||[]).map(r=>{
+    const out=new Array(NUM*6).fill(null);
+    for(let s=0;s<NUM;s++) for(let a=0;a<6;a++){
+      const ci=idx[`s${s+1}_${AXES[a]}`];
+      if(ci!=null){ const v=r[ci]; out[s*6+a]=(v===undefined||v==='')?null:parseFloat(v); }
+    }
+    return out;
+  });
+  const present=Array.from({length:NUM},(_,i)=> rows.some(r=> r.slice(i*6,i*6+6).some(v=>v!=null)));
+  const variables=(data.rows||[]).map(r=> varIdx>=0 ? r[varIdx] : '');
+  return {rows, present, variables, varName: varIdx>=0 ? H[varIdx] : 'variable'};
+}
+async function loadDir(which){
+  const proj=document.getElementById(which+'-proj').value;
+  const cs=document.getElementById(which+'-case').value;
+  if(!proj || !cs) return;
+  const data = await (await fetch(`/api/summary?project=${encodeURIComponent(proj)}&case=${encodeURIComponent(cs)}`)).json();
+  const p=parseSummary(data);
+  const label=`${proj}/${cs}`;
+  if(which==='result'){
+    loadedResult={name:label, ...p};
+    if(!p.present[resSensor]){ const f=p.present.findIndex(Boolean); if(f>=0) resSensor=f; }
+    buildSeg('result-seg', resSensor, p.present, i=>{ resSensor=i; buildSegActive('result-seg',i); drawResultView(); });
+    const vinfo = p.variables.length ? ` · ${p.varName}=${[...new Set(p.variables)].join(',')}` : '';
+    document.getElementById('result-title').textContent = `${label} — ${p.rows.length} measurements${vinfo}`;
+    drawResultView();
+  } else {
+    loadedStat={name:label, ...p};
+    statChecked=p.rows.map(()=>true);
+    if(!p.present[statSensor]){ const f=p.present.findIndex(Boolean); if(f>=0) statSensor=f; }
+    buildSeg('stat-seg', statSensor, p.present, i=>{ statSensor=i; buildSegActive('stat-seg',i); renderStat(); });
+    renderStat();
+  }
+}
+function buildSegActive(elId,cur){ [...document.getElementById(elId).children].forEach((b,i)=>b.classList.toggle('active',i===cur)); }
+
+/* ================= statistics ================= */
+function toggleAllRows(on){ statChecked=statChecked.map(()=>on); renderStat(); }
+function renderStat(){
+  const t=document.getElementById('stat-table');
+  document.getElementById('stat-title').textContent = loadedStat ? `${loadedStat.name} — Sensor ${statSensor+1}` : 'No directory loaded';
+  if(!loadedStat){ t.innerHTML=''; return; }
+  const base=statSensor*6;
+  let h='<thead><tr><th>✓ #</th>'+AXES.map(a=>`<th>${a}${a[0]==='T'?' (N·mm)':' (N)'}</th>`).join('')+'</tr></thead><tbody>';
+  loadedStat.rows.forEach((r,i)=>{
+    h+=`<tr><td><label class="chk"><input type="checkbox" ${statChecked[i]?'checked':''} onchange="setRow(${i},this.checked)"> ${i+1}</label></td>`;
+    for(let a=0;a<6;a++){ const v=r[base+a]; h+=`<td>${v==null?'—':v.toFixed(2)}</td>`; }
+    h+='</tr>';
+  });
+  h+='</tbody>';
+  // stats over checked rows
+  const sel=loadedStat.rows.filter((_,i)=>statChecked[i]);
+  const avg=[], std=[];
+  for(let a=0;a<6;a++){
+    const vals=sel.map(r=>r[base+a]).filter(v=>v!=null);
+    if(!vals.length){ avg.push(null); std.push(null); continue; }
+    const m=vals.reduce((x,y)=>x+y,0)/vals.length;
+    const v=vals.length>1? Math.sqrt(vals.reduce((s,x)=>s+(x-m)*(x-m),0)/(vals.length-1)) : 0;
+    avg.push(m); std.push(v);
+  }
+  h+=`<tfoot><tr class="stat"><td>average (${sel.length})</td>`+avg.map(v=>`<td>${v==null?'—':v.toFixed(2)}</td>`).join('')+'</tr>';
+  h+=`<tr class="stat"><td>std (sample)</td>`+std.map(v=>`<td>${v==null?'—':v.toFixed(2)}</td>`).join('')+'</tr></tfoot>';
+  t.innerHTML=h;
+}
+function setRow(i,on){ statChecked[i]=on; document.getElementById('stat-all').checked=statChecked.every(Boolean); renderStat(); }
+
+/* init: load project/case tree for datalists + browse dropdowns */
+refreshTree();
+</script>
+</body>
+</html>

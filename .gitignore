@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+
+# acquired measurements
+data/
+
+.claude/worktrees/
+.DS_Store
