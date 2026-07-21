@@ -598,28 +598,25 @@ function setupCanvas(cv){
 }
 
 /* ---- live rolling multi-line ---- */
-function drawLiveLines(cvId, axisIdxs){
+function drawLiveLines(cvId, axisIdxs, range){
   const cv=document.getElementById(cvId); if(!cv || !cv.clientWidth) return;
   const {ctx,W,H}=setupCanvas(cv); const pad=36;
   ctx.clearRect(0,0,W,H);
   const traces=history[selSensor]||[];
-  // scale each chart to just its own axes (force vs torque have very different ranges)
-  let lo=-1,hi=1;
-  axisIdxs.forEach(a=>{ (traces[a]||[]).forEach(v=>{ if(v<lo)lo=v; if(v>hi)hi=v; }); });
-  const sp=(hi-lo)||1; lo-=sp*0.1; hi+=sp*0.1;
+  const [lo,hi]=range;                  // fixed scale (matches the Result/Statistics axes)
   const X=i=>pad+(W-2*pad)*(i/(MAXPTS-1)), Y=v=>pad+(H-2*pad)*(1-(v-lo)/(hi-lo));
   gridY(ctx,W,H,pad,lo,hi);
   axisIdxs.forEach(a=>{
     const h=traces[a]||[]; if(h.length<2) return;
     ctx.strokeStyle=cssColor(AXIS_COLOR[AXES[a]]); ctx.lineWidth=1.6; ctx.beginPath();
     const off=MAXPTS-h.length;
-    h.forEach((v,i)=>{ const x=X(off+i),y=Y(v); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+    h.forEach((v,i)=>{ const x=X(off+i),y=Y(clamp(v,lo,hi)); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
     ctx.stroke();
   });
 }
 function drawLive(){                    // left = Force (Fx Fy Fz), right = Torque (Tx Ty Tz)
-  drawLiveLines('live-force-chart', [0,1,2]);
-  drawLiveLines('live-torque-chart', [3,4,5]);
+  drawLiveLines('live-force-chart', [0,1,2], FORCE_RANGE);
+  drawLiveLines('live-torque-chart', [3,4,5], TORQUE_RANGE);
 }
 function gridY(ctx,W,H,pad,lo,hi){
   ctx.strokeStyle=cssColor('var(--grid)'); ctx.lineWidth=1;
