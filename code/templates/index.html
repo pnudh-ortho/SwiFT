@@ -120,14 +120,14 @@
   /* fixed CSS heights so the bitmap never feeds back into layout height.
      Live chart shrinks with the viewport so the Live Sensors view fits
      without a scrollbar on shorter screens (clamped so it never gets tiny). */
-  #live-chart { height:clamp(180px, calc(100vh - 600px), 320px); }
+  #live-force-chart, #live-torque-chart { height:clamp(170px, calc(100vh - 640px), 300px); }
   #live-force, #live-torque, #res-force, #res-torque { height:300px; }
   .chart-head { display:flex; align-items:center; justify-content:space-between;
     margin-bottom:10px; gap:12px; flex-wrap:wrap; }
   .legend { display:flex; gap:14px; flex-wrap:wrap; font-size:12px; color:var(--muted); }
   .legend span { display:inline-flex; align-items:center; gap:6px; }
   .legend .mk { width:14px; height:14px; display:inline-block; }
-  .readout { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin-top:10px; }
+  .readout { display:grid; grid-template-columns:repeat(6,1fr); gap:8px; margin-top:8px; }
   .readout div { background:var(--panel2); border:1px solid var(--edge); border-radius:8px;
     padding:6px; text-align:center; }
   .readout .lab { font-size:11px; font-weight:700; }
@@ -279,7 +279,16 @@
 
         <!-- live tab -->
         <div id="tab-live">
-          <canvas id="live-chart" height="320"></canvas>
+          <div class="split">
+            <div>
+              <div class="subhead">Force (N)</div>
+              <canvas id="live-force-chart" height="300"></canvas>
+            </div>
+            <div>
+              <div class="subhead">Torque (N·mm)</div>
+              <canvas id="live-torque-chart" height="300"></canvas>
+            </div>
+          </div>
           <div class="readout" id="readout"></div>
         </div>
 
@@ -589,22 +598,28 @@ function setupCanvas(cv){
 }
 
 /* ---- live rolling multi-line ---- */
-function drawLive(){
-  const cv=document.getElementById('live-chart'); if(!cv.clientWidth) return;
+function drawLiveLines(cvId, axisIdxs){
+  const cv=document.getElementById(cvId); if(!cv || !cv.clientWidth) return;
   const {ctx,W,H}=setupCanvas(cv); const pad=36;
   ctx.clearRect(0,0,W,H);
   const traces=history[selSensor]||[];
-  let lo=-1,hi=1; traces.forEach(h=>h.forEach(v=>{ if(v<lo)lo=v; if(v>hi)hi=v; }));
+  // scale each chart to just its own axes (force vs torque have very different ranges)
+  let lo=-1,hi=1;
+  axisIdxs.forEach(a=>{ (traces[a]||[]).forEach(v=>{ if(v<lo)lo=v; if(v>hi)hi=v; }); });
   const sp=(hi-lo)||1; lo-=sp*0.1; hi+=sp*0.1;
   const X=i=>pad+(W-2*pad)*(i/(MAXPTS-1)), Y=v=>pad+(H-2*pad)*(1-(v-lo)/(hi-lo));
   gridY(ctx,W,H,pad,lo,hi);
-  traces.forEach((h,a)=>{
-    if(h.length<2) return;
+  axisIdxs.forEach(a=>{
+    const h=traces[a]||[]; if(h.length<2) return;
     ctx.strokeStyle=cssColor(AXIS_COLOR[AXES[a]]); ctx.lineWidth=1.6; ctx.beginPath();
     const off=MAXPTS-h.length;
     h.forEach((v,i)=>{ const x=X(off+i),y=Y(v); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
     ctx.stroke();
   });
+}
+function drawLive(){                    // left = Force (Fx Fy Fz), right = Torque (Tx Ty Tz)
+  drawLiveLines('live-force-chart', [0,1,2]);
+  drawLiveLines('live-torque-chart', [3,4,5]);
 }
 function gridY(ctx,W,H,pad,lo,hi){
   ctx.strokeStyle=cssColor('var(--grid)'); ctx.lineWidth=1;
@@ -660,13 +675,37 @@ function drawResultView(){
   drawScatter('res-torque', rows, resSensor, TORQUE_AXES, 3, TORQUE_RANGE, connect);
 }
 
+// Size the two Live charts to exactly fill the space left in the content area
+// so the Live Sensors view never needs a vertical scrollbar. Measured by
+// collapsing the charts, reading how tall everything else is, then handing the
+// leftover height to the chart row (clamped so it is never tiny or huge).
+function fitLiveCharts(){
+  if(view!=='measurement' || tab!=='live') return;
+  const content = document.querySelector('.content');
+  const vm = document.getElementById('view-measurement');   // whole measurement view
+  const f = document.getElementById('live-force-chart');
+  const t = document.getElementById('live-torque-chart');
+  if(!content || !vm || !f || !t) return;
+  f.style.height = t.style.height = '0px';                   // collapse to measure the rest
+  content.scrollTop = 0;
+  // bottom edge available to content children = content inner bottom minus its own bottom padding
+  const padBottom = parseFloat(getComputedStyle(content).paddingBottom) || 0;
+  const innerBottom = content.getBoundingClientRect().top + content.clientHeight - padBottom;
+  // with charts at 0, vm.bottom already includes every panel's padding/margins
+  const vmBottom = vm.getBoundingClientRect().bottom;
+  let h = innerBottom - vmBottom - 6;                        // leftover for the chart row
+  h = Math.max(150, Math.min(h, 340));
+  f.style.height = t.style.height = h + 'px';
+}
+
 function redrawAll(){
-  if(view==='measurement'){ if(tab==='live') drawLive(); else drawResults(); }
+  if(view==='measurement'){ if(tab==='live'){ fitLiveCharts(); drawLive(); } else drawResults(); }
   else if(view==='result'){ drawResultView(); }
 }
 /* live chart animation loop */
 (function loop(){ if(view==='measurement' && tab==='live') drawLive(); requestAnimationFrame(loop); })();
 window.addEventListener('resize', redrawAll);
+window.addEventListener('load', ()=>{ fitLiveCharts(); });
 
 /* ================= project / case target ================= */
 let tree=[];
