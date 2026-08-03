@@ -51,8 +51,10 @@ def index():
 
 
 # ----------------------- results-browsing API --------------------------
-def _valid_name(name: str) -> bool:
-    return bool(name) and "/" not in name and "\\" not in name and not name.startswith(".")
+# Project/case names are validated by swift.is_valid_name — the same rule the
+# acquisition layer applies when it resolves the save directory. Keeping a
+# second, looser rule here is what let a name pass creation and then be
+# rewritten on save, so the measurement went to a different folder.
 
 
 @app.route("/api/tree")
@@ -90,11 +92,11 @@ def api_create():
     """Create an empty project (or project/case) directory under SAVE_PATH."""
     data = request.get_json(silent=True) or {}
     proj, case = data.get("project", ""), data.get("case", "")
-    if not _valid_name(proj):
+    if not swift.is_valid_name(proj):
         abort(400)
     path = os.path.join(swift.SAVE_PATH, proj)
     if case:
-        if not _valid_name(case):
+        if not swift.is_valid_name(case):
             abort(400)
         path = os.path.join(path, case)
     os.makedirs(path, exist_ok=True)
@@ -105,7 +107,7 @@ def api_create():
 def api_summary():
     """Return the parsed summary.csv for ?project=..&case=.."""
     proj, case = request.args.get("project", ""), request.args.get("case", "")
-    if not (_valid_name(proj) and _valid_name(case)):
+    if not (swift.is_valid_name(proj) and swift.is_valid_name(case)):
         abort(400)
     path = os.path.join(swift.SAVE_PATH, proj, case, "summary.csv")
     if not os.path.isfile(path):
@@ -129,8 +131,13 @@ def on_connect():
 @socketio.on("calibrate")
 def on_calibrate(data=None):
     if data and acq is not None:
-        acq.set_target(data.get("project", ""), data.get("case", ""),
-                       data.get("variable_name", ""), data.get("variable_value", ""))
+        try:
+            acq.set_target(data.get("project", ""), data.get("case", ""),
+                           data.get("variable_name", ""), data.get("variable_value", ""))
+        except ValueError as exc:
+            # Refuse the run rather than record into a different folder.
+            socketio.emit("log", {"msg": f"Cannot calibrate: {exc}"})
+            return
     _run(_do_calibrate)
 
 

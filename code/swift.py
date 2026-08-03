@@ -247,9 +247,16 @@ class Acquisition:
     # ---- session ----
     def set_target(self, project: str, case: str,
                    variable_name: str = "", variable_value: str = "") -> None:
-        """Set the project/case/variable used by the next calibration + saves."""
-        self.project = _safe_name(project) or "project"
-        self.case = _safe_name(case) or "case"
+        """Set the project/case/variable used by the next calibration + saves.
+
+        Raises ``ValueError`` for a name :func:`is_valid_name` refuses, so the
+        caller can report it. Measuring into a silently altered folder name is
+        worse than not measuring at all.
+        """
+        if not is_valid_name(project) or not is_valid_name(case):
+            raise ValueError(f"invalid project/case name: {project!r} / {case!r}")
+        self.project = project
+        self.case = case
         self.variable_name = (variable_name or "").strip()
         self.variable_value = (variable_value or "").strip()
 
@@ -482,11 +489,28 @@ def _existing_rows(path: str) -> int:
         return max(0, sum(1 for _ in f) - 1)
 
 
-def _safe_name(s: str) -> str:
-    """Sanitise a user-supplied project/case name into a safe folder name."""
-    s = (s or "").strip()
-    keep = [c for c in s if c.isalnum() or c in " ._-()+"]
-    return "".join(keep).strip().strip(".")
+# Path separators, the characters Windows forbids in a filename, and (below)
+# control characters. Rejected rather than stripped — see is_valid_name.
+_INVALID_NAME_CHARS = frozenset('/\\:*?"<>|')
+
+
+def is_valid_name(s: str) -> bool:
+    """Whether ``s`` can be used verbatim as a project/case folder name.
+
+    Names are *validated, never rewritten*. Rewriting is what breaks this
+    application: the Setup tab creates ``<name>`` on disk and shows it in the
+    tree, so if a measurement were saved under a sanitised ``<name'>`` instead,
+    the data would silently land in a folder the user is not looking at.
+    Anything not usable as-is is refused here, at both entry points.
+
+    A leading ``.`` is refused so a name can never be ``.``/``..`` or a hidden
+    folder; surrounding whitespace and a trailing ``.`` are refused because the
+    browser and Windows respectively strip them, which would reintroduce the
+    same created-here/written-there mismatch.
+    """
+    if not s or s != s.strip() or s.startswith(".") or s.endswith("."):
+        return False
+    return not any(c in _INVALID_NAME_CHARS or ord(c) < 32 for c in s)
 
 
 # ============================ Simulator ================================
